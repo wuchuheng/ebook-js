@@ -26,3 +26,4 @@ dist-ssr
 
 tmp/
 public/**/*.zip
+__screenshots__

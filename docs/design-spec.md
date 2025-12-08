@@ -13,6 +13,7 @@ Existing libraries (`epub.js`) often suffer from:
 
 ### References
 -   [EPUB 3.2 Format & Parsing Specification](./epub-format-spec.md): Detailed breakdown of the file format and parsing algorithms.
+-   [E2E Testing Specification](./e2e-test-spec.md): Infrastructure and scenarios for browser-based testing.
 
 ## 2. The "Page Count" & Jumping Issue
 
@@ -33,22 +34,28 @@ The library consists of standalone modules that transform data.
 
 ### Core Modules
 
-1.  **`parser`**: Pure functions. Takes a File, returns a `Book` object (data-only, no methods).
-2.  **`renderer`**: Closures. Takes a Container and a Book, returns a `Viewer` interface (actions).
-3.  **`store`**: State management (RxJS-style or simple Pub/Sub). Holds the `ViewerState`.
+1.  **`parser`**: Pure functions. Takes a File, returns a `BookData` object (pure data).
+2.  **`renderer`**: Closures. Takes a Container and parsed `BookData`, along with a `loadResource` function, and returns a `Viewer` interface (actions).
+3.  **`store`**: Lightweight Observer Pattern (custom implementation). Holds the `ViewerState`.
 
 ### Data Flow
-`File` -> `parse(File)` -> `BookData` -> `createViewer(Element, BookData)` -> `ViewerInstance`
+`File` -> `parseEpub(File)` -> `BookData` + `loadResource` -> `createViewer(Element, BookData, loadResource)` -> `ViewerInstance`
 
 ## 4. Interface Design
 
-### Data Models (Immutable)
+### Data Models (Immutable & Pure Data)
 
 ```typescript
 export type BookMetadata = Readonly<{
   title: string;
   creator: string;
   description?: string;
+  publisher?: string;
+  language?: string;
+  identifier?: string;
+  subject?: string[];
+  rights?: string;
+  date?: string;
   coverUrl?: string;
 }>;
 
@@ -59,12 +66,25 @@ export type NavItem = Readonly<{
   subitems?: readonly NavItem[];
 }>;
 
+/**
+ * Pure data representation of a parsed EPUB.
+ * Does not contain any functions or methods to allow for easy serialization and passing.
+ */
 export type BookData = Readonly<{
   metadata: BookMetadata;
   toc: readonly NavItem[];
-  spine: readonly string[]; // List of IDs/HREFs
-  // Internal accessors (hidden from public API if possible)
-  loadResource: (path: string) => Promise<Blob>; 
+  spine: readonly string[]; // List of IDs/HREFs of content documents
+  // More data could be added here (e.g., guide, pageList)
+}>;
+
+export type SearchResult = Readonly<{
+  cfi: string;
+  excerpt: {
+    pre: string;
+    match: string;
+    post: string;
+  };
+  label?: string; // Chapter label
 }>;
 ```
 
@@ -73,13 +93,13 @@ export type BookData = Readonly<{
 ```typescript
 export type ViewerState = Readonly<{
   /** 
-   * Global percentage (0-1). Stable across devices.
+   * Global progress through the book (0-1). Stable across devices.
    */
   progressPercentage: number;
   
   /** 
    * The current visual screen number (e.g., 5). 
-   * specific to current device/settings.
+   * Specific to current device/settings.
    */
   currentScreen: number;
   
@@ -105,33 +125,45 @@ export type ViewerState = Readonly<{
 ```typescript
 import { Viewer, createViewer, parseEpub } from './index';
 
-// 1. Parsing (Pure, Stateless)
-const bookData = await parseEpub(fileOrUrl);
+// 1. Parsing (Pure, Stateless) - returns pure data and a resource loader
+const { bookData, loadResource } = await parseEpub(fileOrUrl);
 
 // 2. Rendering (Stateful Closure)
-const viewer = createViewer(document.getElementById('app'), bookData, {
+const viewer = createViewer(document.getElementById('app'), bookData, loadResource, {
   theme: 'light',
   fontSize: 18
 });
 
-// 3. Reactive State (Subscription)
-const unsubscribe = viewer.subscribe((state) => {
+// 3. Reactive State (Lightweight Observer)
+viewer.state$.subscribe((state) => {
   console.log(`Screen ${state.currentScreen} / ${state.totalScreens}`);
-  console.log(`Chapter: ${state.currentChapter?.label}`);
 });
 
 // 4. Actions
 viewer.next(); 
-viewer.goTo('chapter-id');
-viewer.setTheme({ body: { background: '#333', color: '#fff' } });
+viewer.search('Harry Potter').subscribe(result => {
+  console.log('Found:', result.excerpt.match);
+});
 ```
 
 ### Type Definitions
 
 ```typescript
+export type ResourceLoader = (path: string) => Promise<Blob>;
+
+/**
+ * Simple Observable-like interface for state updates without RxJS dependency.
+ */
+export interface StateSubject<T> {
+  subscribe: (listener: (value: T) => void) => () => void; // Returns unsubscribe fn
+  getValue: () => T;
+}
+
 export type ViewerOptions = {
   theme?: 'light' | 'dark' | object;
   fontSize?: number;
+  fontFamily?: string;
+  lineHeight?: number;
   initialLocation?: string; // CFI or href
 };
 
@@ -141,13 +173,14 @@ export type Viewer = {
   prev: () => Promise<void>;
   goTo: (target: string | number) => Promise<void>;
   
+  // Search (Streaming)
+  search: (query: string) => StateSubject<SearchResult>; // Changed to custom Subject for results
+  
   // Customization
-  setTheme: (theme: object) => void;
-  setFontSize: (px: number) => void;
+  setSettings: (settings: Partial<ViewerOptions>) => void;
   
   // State
-  getState: () => ViewerState;
-  subscribe: (listener: (state: ViewerState) => void) => () => void;
+  state$: StateSubject<ViewerState>;
   destroy: () => void;
 };
 ```
@@ -159,14 +192,39 @@ export type Viewer = {
 This function sets up the DOM, initializes the state, and returns the API object. It avoids `this` context issues entirely.
 
 ```typescript
+// Custom Subject implementation (simplified for example)
+class SimpleSubject<T> implements StateSubject<T> {
+  private listeners: Set<(value: T) => void> = new Set();
+  private _value: T;
+
+  constructor(initialValue: T) {
+    this._value = initialValue;
+  }
+
+  next(value: T) {
+    this._value = value;
+    this.listeners.forEach(listener => listener(value));
+  }
+
+  subscribe(listener: (value: T) => void) {
+    this.listeners.add(listener);
+    listener(this._value); // Emit current value immediately
+    return () => this.listeners.delete(listener);
+  }
+
+  getValue(): T {
+    return this._value;
+  }
+}
+
 export const createViewer = (
   container: HTMLElement, 
-  book: BookData, 
+  bookData: BookData, 
+  loadResource: ResourceLoader,
   options: ViewerOptions
 ): Viewer => {
-  // Private State (Closure)
-  let state: ViewerState = initialState;
-  const listeners = new Set<(s: ViewerState) => void>();
+  // Private State (Lightweight Subject)
+  const state$ = new SimpleSubject<ViewerState>(initialState);
   
   // Private DOM Setup
   const iframe = document.createElement('iframe');
@@ -174,32 +232,25 @@ export const createViewer = (
 
   // Internal Logic
   const updateState = (updates: Partial<ViewerState>) => {
-    state = { ...state, ...updates };
-    listeners.forEach(fn => fn(state));
+    state$.next({ ...state$.getValue(), ...updates });
   };
 
-  const renderPage = async (spineIndex: number) => {
-    // ... load content ...
-    updateState({ status: 'ready' });
-  };
+  // ... implementation ...
 
-  // Public Actions
-  const next = async () => {
-    // Logic: scrollLeft += clientWidth
-    // If at end of chapter, load next chapter
+  // For search, we can return a SimpleSubject or wrap an async generator
+  const search = (query: string) => {
+    const searchSubject = new SimpleSubject<SearchResult | null>(null); // Null until first result
+    // Asynchronously yield search results and push to searchSubject
+    return searchSubject;
   };
 
   return {
     next,
     prev,
     goTo: async (t) => { /* ... */ },
-    setTheme: (t) => { /* ... */ },
-    setFontSize: (s) => { /* ... */ },
-    getState: () => state,
-    subscribe: (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
+    search,
+    setSettings: (s) => { /* ... */ },
+    state$: state$, // Expose the custom subject
     destroy: () => { /* cleanup */ }
   };
 };
@@ -223,8 +274,6 @@ To handle window resizing and font changes correctly, we must abandon static "pa
     *   `currentScreen = Math.floor(iframe.contentWindow.scrollX / viewWidth) + 1`
 5.  **State Update:** `updateState({ currentScreen, totalScreens })`
 
-This ensures that if the user maximizes the window, `totalScreens` drops (e.g., from 20 to 10), and `currentScreen` adjusts proportionally, keeping the user on the same *text* but a different *screen number*.
-
 ## 7. Interaction & Coordinate System
 
 ### The "Crazy X Value" Bug
@@ -242,7 +291,7 @@ We rely entirely on the browser's native hit-testing, which understands the mult
 
 ## 8. Roadmap
 
-1.  **Phase 1: Pure Parser**: Implement `parseEpub` using `jszip`. Input `File` -> Output `BookData`. No DOM involved.
+1.  **Phase 1: Pure Parser**: Implement `parseEpub` using `jszip`. Input `File` -> Output `{ bookData: BookData, loadResource: ResourceLoader }`.
 2.  **Phase 2: Functional Renderer**: Create the `createViewer` factory. Implement basic IFrame injection.
 3.  **Phase 3: Screen-based Navigation**: Implement `next/prev` using CSS Column offsets (`scrollLeft`) to solve the "jumping" bug.
-4.  **Phase 4: Reactive Progress**: Implement the `subscribe` system and DOM-Range mapping for `currentChapter` detection.
+4.  **Phase 4: Reactive Progress**: Implement the lightweight `StateSubject` and DOM-Range mapping for `currentChapter` detection.

@@ -1,5 +1,3 @@
-const hello = () => {
-  console.log("Hello, world!!!");
+export const hello = () => {
+  console.log("Hello, World!");
 };
-
-export default hello;
