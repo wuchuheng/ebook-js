@@ -22,7 +22,7 @@ const resolveChromiumExecutable = () => {
   // Try optional @playwright/browser-chromium if available (bundles a browser)
   try {
     const browserChromium = require("@playwright/browser-chromium") as {
-      chromium: { executablePath: () => string }
+      chromium: { executablePath: () => string };
     };
     const bundledPath = browserChromium.chromium.executablePath();
     if (bundledPath && existsSync(bundledPath)) {
@@ -32,7 +32,9 @@ const resolveChromiumExecutable = () => {
     // Optional dependency not installed; continue to path probing
   }
 
-  const discoveredPath = commonChromiumPaths.find((candidate) => existsSync(candidate));
+  const discoveredPath = commonChromiumPaths.find((candidate) =>
+    existsSync(candidate)
+  );
   return discoveredPath;
 };
 
@@ -42,9 +44,7 @@ const resolveChromiumExecutable = () => {
 export default defineConfig({
   test: {
     // Include E2E tests
-    include: [
-      "tests/e2e/**/*.e2e.test.ts",
-    ],
+    include: ["tests/e2e/**/*.e2e.test.ts"],
 
     // Browser testing configuration
     browser: {
@@ -61,7 +61,7 @@ export default defineConfig({
         },
       ],
       provider: playwright(), // Changed from 'playwright' string to factory
-      headless: true, // Run headless by default for speed
+      headless: false, // Run headless by default for speed
     },
 
     // Test timeout for E2E tests (30s)

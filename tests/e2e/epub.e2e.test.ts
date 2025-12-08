@@ -50,10 +50,20 @@ describe('EPUB (Heidi EPUB3)', () => {
     expect(epub.metadata.title).toBe('Heidi')
     expect(epub.metadata.language).toContain('en')
 
-    const creators = Array.isArray(epub.metadata.creator)
-      ? epub.metadata.creator
-      : [epub.metadata.creator].filter(Boolean)
-    expect(creators.some((name) => /Johanna\s+Spyri/i.test(name ?? ''))).toBe(true)
+    const authors = Array.isArray(epub.metadata.author)
+      ? epub.metadata.author
+      : [epub.metadata.author].filter(Boolean)
+    const authorNames = authors
+      .map((author) => {
+        if (typeof author === 'string') return author
+        const name = author?.name
+        if (typeof name === 'string') return name
+        if (name && typeof name === 'object') return Object.values(name)
+        return null
+      })
+      .flat()
+      .filter(Boolean)
+    expect(authorNames.some((name) => /Johanna\s+Spyri/i.test(name ?? ''))).toBe(true)
 
     const coverItem = epub.resources.cover
     expect(coverItem?.href).toMatch(/cover-image\.jpg$/)

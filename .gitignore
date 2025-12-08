@@ -27,3 +27,4 @@ dist-ssr
 tmp/
 public/**/*.zip
 __screenshots__
+coverage/
